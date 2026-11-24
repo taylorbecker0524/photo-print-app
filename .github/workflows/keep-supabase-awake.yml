@@ -1,22 +1,97 @@
 # .github/workflows/keep-supabase-awake.yml
+#
+# Supabase pauses a free-tier project after 7 days of inactivity, and a paused
+# project takes the whole store down: sign-in, photo upload and checkout all
+# fail, while the static homepage keeps rendering so nothing looks wrong.
+#
+# This workflow exists to stop that happening. It used to request the Data API
+# ROOT, which PostgREST answers from its cached schema without touching
+# Postgres — so it returned a cheerful 200 every morning for 177 days and the
+# project was paused on 2026-11-23 regardless. Green checkmarks that do not
+# prove anything are worse than no check at all, so the request below now runs
+# a real SELECT and the job only passes if Postgres actually answered it.
+#
+# Why `orders`: RLS is on with no policies (see supabase-schema.sql), so the
+# anon key reaches zero rows. PostgREST still issues the query and Postgres
+# still evaluates it — real database activity — and the reply is an empty
+# array, so this can never print customer data into a public build log.
 name: Keep Supabase awake
 on:
   schedule:
-    # Every day at 7am UTC (3am ET). Adjust if you want a different time.
+    # 07:00 UTC daily. The pause threshold is 7 days, so daily leaves plenty of
+    # room for a missed run without putting the project at risk.
     - cron: '0 7 * * *'
-  workflow_dispatch:  # lets you trigger manually from the GitHub UI
+  workflow_dispatch:
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Supabase
+      - name: Run a real query against the orders table
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          response=$(curl -s -o /dev/null -w "%{http_code}" \
-            -H "apikey: ${{ secrets.SUPABASE_ANON_KEY }}" \
-            -H "Authorization: Bearer ${{ secrets.SUPABASE_ANON_KEY }}" \
-            "${{ secrets.SUPABASE_URL }}")
-          echo "HTTP $response"
-          if [ "$response" -lt 200 ] || [ "$response" -ge 500 ]; then
-            echo "Ping failed with status $response"
+          # GitHub runs this step with `bash -e`, which would abort the moment
+          # curl exits non-zero - before the diagnosis below could say why.
+          # Every status is checked explicitly instead.
+          set +e
+
+          if [ -z "${SUPABASE_URL:-}" ] || [ -z "${SUPABASE_ANON_KEY:-}" ]; then
+            echo "::error::SUPABASE_URL or SUPABASE_ANON_KEY is missing from the repository secrets, so no query was attempted. Settings > Secrets and variables > Actions."
             exit 1
           fi
+
+          # Accept the secret whether it is the bare project URL or already
+          # ends in /rest/v1, so a tidy-up of the secret cannot silently break
+          # the one job that is supposed to catch things breaking.
+          base="${SUPABASE_URL%/}"
+          base="${base%/rest/v1}"
+          url="$base/rest/v1/orders?select=id&limit=1"
+
+          body="$(mktemp)"
+          status="$(curl -sS --max-time 30 -o "$body" -w '%{http_code}' \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            -H "Accept: application/json" \
+            "$url")"
+          curl_status=$?
+
+          if [ "$curl_status" -ne 0 ]; then
+            case "$curl_status" in
+              6|7|28)
+                # 6 could not resolve host, 7 could not connect, 28 timed out.
+                # A paused project shows up as one of these, because Supabase
+                # takes the endpoint down rather than returning an error page.
+                # This is exactly how run #178 failed on 2026-11-23.
+                echo "::error::No reply from Supabase (curl exit $curl_status: host unreachable). This is what a PAUSED project looks like. Check supabase.com/dashboard, restore the project if it is paused, then re-run this job."
+                ;;
+              *)
+                echo "::error::curl failed with exit code $curl_status before any reply arrived."
+                ;;
+            esac
+            exit 1
+          fi
+
+          echo "HTTP $status"
+
+          if [ "$status" != "200" ]; then
+            echo "Response body:"
+            head -c 500 "$body"
+            echo
+            echo "::error::Expected HTTP 200 from the orders query, got $status. A 401 or 404 usually means the anon key or the table grants changed; a 5xx means Postgres itself is unhappy."
+            exit 1
+          fi
+
+          # A 200 alone is not proof. The root URL returned 200 for 177 days
+          # while the database was never touched. PostgREST answers a SELECT
+          # with a JSON array, so require one: that is the part only Postgres
+          # can produce.
+          if ! head -c 1 "$body" | grep -q '\['; then
+            echo "Response body:"
+            head -c 500 "$body"
+            echo
+            echo "::error::Got HTTP 200 but the body is not a JSON array, so this was not a real query result. That is the exact failure this workflow was rewritten to catch."
+            exit 1
+          fi
+
+          echo "Postgres answered the query. Project is awake."
