@@ -559,16 +559,18 @@ export default function CheckoutPage() {
             </div>
           )}
           {datelessPhotos > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', fontSize: 11, background: '#FAEEDA', border: '1px solid rgba(217,122,67,0.35)', borderRadius: 8, padding: '8px 10px', marginBottom: 12, color: '#8A5A12', lineHeight: 1.45 }}>
-              <span>
-                &#9888; {datelessPhotos} photo{datelessPhotos > 1 ? 's' : ''} without a date
-                {' '}
-                {/* New tab on purpose: this is a half-filled checkout form, and
-                    navigating away from it to read an explanation would be a
-                    cruel way to lose an address. */}
-                <a href="/faq#no-date" target="_blank" rel="noopener noreferrer"
-                  style={{ color: '#D97A43', textDecoration: 'underline', whiteSpace: 'nowrap' }}>Why?</a>
-              </span>
+            <div
+              /* One wrapping sentence rather than a justified row: the summary
+                 column is narrow, and space-between dropped the second link
+                 onto a line of its own, left-aligned and looking stranded. */
+              style={{ fontSize: 11, background: '#FAEEDA', border: '1px solid rgba(217,122,67,0.35)', borderRadius: 8, padding: '8px 10px', marginBottom: 12, color: '#8A5A12', lineHeight: 1.6 }}>
+              &#9888; {datelessPhotos} photo{datelessPhotos > 1 ? 's' : ''} without a date.{' '}
+              {/* New tab on purpose: this is a half-filled checkout form, and
+                  navigating away from it to read an explanation would be a
+                  cruel way to lose an address. */}
+              <a href="/faq#no-date" target="_blank" rel="noopener noreferrer"
+                style={{ color: '#D97A43', textDecoration: 'underline', whiteSpace: 'nowrap' }}>Why does this happen?</a>
+              {' · '}
               <a href="/studio" style={{ color: '#D97A43', textDecoration: 'underline', whiteSpace: 'nowrap' }}>Review your order</a>
             </div>
           )}
