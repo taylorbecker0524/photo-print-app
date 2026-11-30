@@ -221,6 +221,9 @@ function itemResolutionNote(item:OrderItem,all:Photo[]):string|null{
  * Deliberately indifferent to the time: a print showing 4:32 and no date still
  * fails the thing people buy this for.
  */
+/** What the editor pushes into a cart line. Everything else is a look. */
+const DATE_FIELDS = ['capturedAt','capturedAtOverride','hasExifDate','showDate'] as const
+
 function itemMissingDate(item: OrderItem): boolean {
   if (item.stamp.style === 'none') return false
   return !(item.stamp.showDate && effectiveCapturedAt(item.stamp))
@@ -578,7 +581,6 @@ export default function StudioPage(){
   const [previewIndex,setPreviewIndex]=useState(0)
   const [selectedIds,setSelectedIds]=useState<Set<string>>(new Set())
   const [renameValue,setRenameValue]=useState('')
-  const [addedState,setAddedState]=useState(false)
   const [showSessionPrompt,setShowSessionPrompt]=useState(false)
   const [pendingFiles,setPendingFiles]=useState<FileList|null>(null)
   // Reading EXIF and dimensions for a large import takes real time. Without a
@@ -739,6 +741,24 @@ export default function StudioPage(){
   },[])
 
   const activePhoto=photos.find(p=>p.id===activePhotoId)
+  /**
+   * "Added to order" is a fact about the cart, not a flag to remember.
+   *
+   * It was a boolean that six different handlers had to switch off by hand,
+   * and the moment the cart started following the editor it began lying in
+   * both directions. Asking the cart is both shorter and always right: the
+   * button is spent only while a line matches this photo exactly as it
+   * stands. Change the filter and the match breaks, so the button comes back
+   * to life and offers a second print with the new look - which is how one
+   * photo gets ordered two ways.
+   */
+  const activeAlreadyInOrder = !!activePhoto && orderItems.some(i=>
+    i.photoId===activePhoto.id &&
+    i.size===activePhoto.size &&
+    i.filter===activePhoto.filter &&
+    JSON.stringify(i.stamp)===JSON.stringify(activePhoto.stamp) &&
+    JSON.stringify(i.crop??DEFAULT_CROP)===JSON.stringify(activePhoto.crop??DEFAULT_CROP)
+  )
   const selectedPhotos=Array.from(selectedIds).map(id=>photos.find(p=>p.id===id)).filter(Boolean) as Photo[]
   const previewPhoto=selectedPhotos.length>1?selectedPhotos[previewIndex]:activePhoto
   const totalQty=orderItems.reduce((s,i)=>s+i.quantity,0)
@@ -923,47 +943,37 @@ export default function StudioPage(){
      previewIndex,fontsReady])
 
   /**
-   * Keep the cart in step with an edit made in the editor.
+   * Keep the cart's DATE in step with an edit made in the editor.
    *
-   * A cart line holds its own copy of the stamp and the filter, taken when
-   * the photo was added, and that copy used to be frozen. So a customer who
-   * added a photo and then fixed its date in the panel watched the preview
-   * gain a stamp and received a print without one - and the cart went on
-   * warning that the date was missing, which was the only honest thing on
-   * the screen. Re-adding did not rescue it either: addToOrder matches on
-   * exact settings, so a changed stamp appended a SECOND line and left the
-   * wrong one in the basket to be paid for.
+   * A date is a fact about the photograph, so fixing one fixes every print of
+   * it - and the cart's "no date" warning stops contradicting a date the
+   * customer can already see in the preview. That warning was the only thing
+   * here that actively lied: a line kept its own frozen copy of the stamp, so
+   * the panel put a date on the photo and the cart went on insisting the
+   * print would come out blank. It would have.
    *
-   * Crops have always synced, for the same reason (see saveCrop). Size is
-   * deliberately left out: each cart line owns its size, and the panel's is
-   * only the default for the next photo added.
+   * The LOOK of a print - its filter, stamp style, position, size - is not a
+   * fact but a choice, and it stays with the print it was added as. That is
+   * what lets one photo be ordered two ways: change the filter, press Add to
+   * order, and the line already in the cart is left exactly as it was. A
+   * mismatch there is visible in the card's own stamp details, so nothing is
+   * hidden; only the date needed rescuing.
    */
-  const syncOrderLines=(ids:string[], patch:{stamp?:Partial<StampConfig>; filter?:Filter})=>{
-    if(!ids.length) return
+  const syncOrderDate=(ids:string[], patch:Partial<StampConfig>)=>{
+    const dated:Partial<StampConfig>={}
+    for(const k of DATE_FIELDS) if(k in patch) (dated as Record<string,unknown>)[k]=patch[k]
+    if(!ids.length || !Object.keys(dated).length) return
     const want=new Set(ids)
-    setOrderItems(prev=>prev.map(i=>!want.has(i.photoId)?i:{
-      ...i,
-      ...(patch.filter!==undefined?{filter:patch.filter}:{}),
-      ...(patch.stamp?{stamp:{...i.stamp,...patch.stamp}}:{}),
-    }))
+    setOrderItems(prev=>prev.map(i=>want.has(i.photoId)?{...i,stamp:{...i.stamp,...dated}}:i))
   }
-  /**
-   * The photo is already in the cart and the cart now matches it, so the
-   * button stays "Added to order". Flipping it back to "Add to order with
-   * these settings" was an invitation to press it, and pressing it bought
-   * another print.
-   */
-  const noteEdited=(id:string)=>setAddedState(orderItems.some(i=>i.photoId===id))
   const updatePhoto=(id:string,u:Partial<Photo>)=>{
     setPhotos(prev=>prev.map(p=>p.id===id?{...p,...u}:p))
-    if(u.filter!==undefined) syncOrderLines([id],{filter:u.filter})
-    noteEdited(id)
   }
   const updateStamp=(id:string,u:Partial<StampConfig>)=>{
     setPhotos(prev=>prev.map(p=>p.id===id?{...p,stamp:{...p.stamp,...u}}:p))
-    syncOrderLines([id],{stamp:u})
-    noteEdited(id)
+    syncOrderDate([id],u)
   }
+
   /**
    * A saved crop reaches the cart immediately, unlike a filter or a stamp,
    * which wait to be re-added. That asymmetry is deliberate: someone who opens
@@ -980,23 +990,19 @@ export default function StudioPage(){
   const applyBulkFilter=(f: Filter)=>{
     const ids=Array.from(selectedIds)
     setPhotos(prev=>prev.map(p=>ids.includes(p.id)?{...p,filter:f}:p))
-    syncOrderLines(ids,{filter:f})
   }
   const applyBulkStyle=(s: StampStyle)=>{
     const ids=Array.from(selectedIds)
     setPhotos(prev=>prev.map(p=>ids.includes(p.id)?{...p,stamp:{...p.stamp,style:s}}:p))
-    syncOrderLines(ids,{stamp:{style:s}})
   }
   const applyBulkStamp=(u: Partial<StampConfig>)=>{
     const ids=Array.from(selectedIds)
     setPhotos(prev=>prev.map(p=>ids.includes(p.id)?{...p,stamp:{...p.stamp,...u}}:p))
-    syncOrderLines(ids,{stamp:u})
-    setAddedState(false)
+    syncOrderDate(ids,u)
   }
   const applyBulkSize=(size: string)=>{
     const ids=Array.from(selectedIds)
     setPhotos(prev=>prev.map(p=>ids.includes(p.id)?{...p,size}:p))
-    setAddedState(false)
   }
   // FIX 12/17a: when bulk text/date overrides change (user typed) push to all selected.
   // When selection changes, push current override to newly-added photos.
@@ -1016,7 +1022,7 @@ export default function StudioPage(){
       }
       if(Object.keys(stampUpdates).length>0){
         setPhotos(prev=>prev.map(p=>newlyAdded.includes(p.id)?{...p,stamp:{...p.stamp,...stampUpdates}}:p))
-        syncOrderLines(newlyAdded,{stamp:stampUpdates})
+        syncOrderDate(newlyAdded,stampUpdates)
       }
     }
     lastBulkSync.current = {ids:currentIds, dateOverride:bulkDateOverride}
@@ -1053,7 +1059,6 @@ export default function StudioPage(){
       setPreviewIndex(Math.max(0,remaining.indexOf(id)))
       setActivePhotoId(id)
     }
-    setAddedState(false)
   }
 
   // Select or clear every photo at once.
@@ -1067,14 +1072,12 @@ export default function StudioPage(){
       setSelectedIds(new Set())
       setActivePhotoId(null)
       setPreviewIndex(0)
-      setAddedState(false)
       return
     }
     const ids=photos.map(p=>p.id)
     setSelectedIds(new Set(ids))
     setPreviewIndex(0)
     setActivePhotoId(ids[0] ?? null)
-    setAddedState(false)
   }
 
   // Per-batch select, for when photos arrived in more than one upload. Stamping
@@ -1090,7 +1093,6 @@ export default function StudioPage(){
     const remaining=Array.from(next)
     setPreviewIndex(0)
     setActivePhotoId(remaining.length>0?remaining[0]:null)
-    setAddedState(false)
   }
 
   // Re-adding one photo whose print-quality copy did not survive.
@@ -1141,7 +1143,6 @@ export default function StudioPage(){
       if(existing) return prev.map(i=>i.id===existing.id?{...i,quantity:i.quantity+1}:i)
       return[...prev,{id:Math.random().toString(36).slice(2),photoId:photo.id,url:photo.url,fileName:photo.fileName,filter:photo.filter,stamp:{...photo.stamp},size:photo.size,crop:{...(photo.crop??DEFAULT_CROP)},quantity:1}]
     })
-    setAddedState(true)
   }
 
   /**
@@ -1540,7 +1541,6 @@ export default function StudioPage(){
                           // grid can wipe a selection; only the Clear button does.
                           if(selectedIds.size>0){ toggleSelect(photo.id); return }
                           setActivePhotoId(photo.id===activePhotoId?null:photo.id)
-                          setAddedState(false)
                         }}
                           style={{aspectRatio:'1',borderRadius:10,overflow:'hidden',border:`2.5px solid ${isActive||isSel?'#D97A43':'transparent'}`,cursor:'pointer',position:'relative'}}>
                           {/* FIX 8: removed filter style from grid thumbnails */}
@@ -1768,9 +1768,9 @@ export default function StudioPage(){
 
             {/* SINGLE-PHOTO Add to order */}
             {activePhoto&&!isMultiSelect&&(
-              <button onClick={()=>addToOrder(activePhoto)} disabled={addedState}
-                style={{...C.accent,background:addedState?'#C4B5A5':'#D97A43',cursor:addedState?'default':'pointer'}}>
-                {addedState?'Added to order ✓':'Add to order with these settings'}
+              <button onClick={()=>addToOrder(activePhoto)} disabled={activeAlreadyInOrder}
+                style={{...C.accent,background:activeAlreadyInOrder?'#C4B5A5':'#D97A43',cursor:activeAlreadyInOrder?'default':'pointer'}}>
+                {activeAlreadyInOrder?'Added to order ✓':'Add to order with these settings'}
               </button>
             )}
 
