@@ -93,6 +93,22 @@ export default function CheckoutPage() {
       return acc
     }, new Map<string, { size: string; quantity: number; cents: number }>()).values()
   ).sort((a, b) => b.cents - a.cents)
+
+  // The studio warns about a missing date, and then the customer walks to a
+  // page that groups prints by size and never mentions it again - so the last
+  // word on a blank corner came before they decided to pay for it. One muted
+  // row, matching the Finish line, and a way back. Kept in step with the
+  // studio's own test: an override wins over the camera's date, and a stamp
+  // switched off entirely is not a missing date, it is a plain print.
+  // Counted in photos, not prints, to match the number the studio just showed
+  // them. Two prints of one dateless photo is one problem, and a count that
+  // climbed from 3 to 4 between screens would read as a bug.
+  const datelessPhotos = new Set(
+    cart.filter(item => {
+      const st = item.stamp ?? {}
+      return st.style !== 'none' && !(st.showDate && (st.capturedAtOverride ?? st.capturedAt))
+    }).map(item => item.photoPath)
+  ).size
   // Must match what /api/checkout charged, or the Pay button lies about the
   // amount. The API sums in cents, so this does too.
   const totalCents =
@@ -540,6 +556,20 @@ export default function CheckoutPage() {
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#8A6F5A', marginBottom: 12, paddingBottom: 12, borderBottom: '1px solid rgba(43,42,40,0.1)' }}>
               <span>Finish</span>
               <span style={{ textTransform: 'capitalize' }}>{finish}</span>
+            </div>
+          )}
+          {datelessPhotos > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', fontSize: 11, background: '#FAEEDA', border: '1px solid rgba(217,122,67,0.35)', borderRadius: 8, padding: '8px 10px', marginBottom: 12, color: '#8A5A12', lineHeight: 1.45 }}>
+              <span>
+                &#9888; {datelessPhotos} photo{datelessPhotos > 1 ? 's' : ''} without a date
+                {' '}
+                {/* New tab on purpose: this is a half-filled checkout form, and
+                    navigating away from it to read an explanation would be a
+                    cruel way to lose an address. */}
+                <a href="/faq#no-date" target="_blank" rel="noopener noreferrer"
+                  style={{ color: '#D97A43', textDecoration: 'underline', whiteSpace: 'nowrap' }}>Why?</a>
+              </span>
+              <a href="/studio" style={{ color: '#D97A43', textDecoration: 'underline', whiteSpace: 'nowrap' }}>Review your order</a>
             </div>
           )}
           <div style={{ borderTop: finish ? 'none' : '1px solid rgba(43,42,40,0.1)', paddingTop: finish ? 0 : 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
