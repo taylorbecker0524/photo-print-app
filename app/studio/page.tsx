@@ -1635,32 +1635,6 @@ export default function StudioPage(){
               </div>
             )}
 
-            {/* FIX (Finish): Order Settings card — applies to entire order, required */}
-            <div ref={finishRef} style={{...C.card,
-              transition:'box-shadow .35s, border-color .35s',
-              borderColor: flashFinish?'#D97A43':'rgba(43,42,40,0.1)',
-              boxShadow: flashFinish?'0 0 0 3px rgba(217,122,67,0.35)':'none'}}>
-              <div style={C.head}>
-                <span style={C.mono}>Order settings</span>
-              </div>
-              <div style={{padding:'10px 12px 12px'}}>
-                <p style={{fontSize:13,color:'#2B2A28',fontWeight:500,marginBottom:2}}>Finish <span style={{color:'#D97A43'}}>*</span></p>
-                <p style={{fontSize:11,color:'#8A6F5A',marginBottom:8,lineHeight:1.4}}>Surface only. Both are pro photo paper. Applies to all photos.</p>
-                <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:6}}>
-                  {(['lustre','gloss'] as const).map(f=>{
-                    const isActive = finish===f
-                    return (
-                      <button key={f} onClick={()=>setFinish(f)}
-                        style={{padding:'9px 10px',background:isActive?'#F2D5C0':'#F7F3EE',color:isActive?'#8A3A10':'#2B2A28',border:`1px solid ${isActive?'#D97A43':'rgba(43,42,40,0.15)'}`,borderRadius:7,cursor:'pointer',textAlign:'left',fontFamily:'inherit'}}>
-                        <div style={{fontSize:12,fontWeight:500,textTransform:'capitalize',marginBottom:2}}>{f}</div>
-                        <div style={{fontSize:10,opacity:0.8,lineHeight:1.3}}>{f==='lustre'?'Semi-matte, soft sheen':'Shiny, vivid color'}</div>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            </div>
-
             {/* FILTER */}
             <div style={C.card}>
               <div style={C.head}>
@@ -1944,6 +1918,37 @@ export default function StudioPage(){
               <h2 style={{fontFamily:'Georgia, serif',fontSize:26,fontWeight:400,color:'#2B2A28'}}>In your order</h2>
               <span style={{fontFamily:'Courier New, monospace',fontSize:11,color:'#8A6F5A'}}>{totalQty} prints</span>
             </div>
+            {/* Finish lives with the ORDER, not in the photo editor.
+                  It used to sit in the right-hand panel, which only renders
+                  while a photo is selected - so a customer who added prints
+                  and then deselected had a checkout button reading "Choose
+                  finish" and no finish control anywhere on the page. Blocked,
+                  with nothing to click. It belongs next to the order it
+                  applies to. */}
+              <div ref={finishRef} style={{...C.card,
+                transition:'box-shadow .35s, border-color .35s',
+                borderColor: flashFinish?'#D97A43':'rgba(43,42,40,0.1)',
+                boxShadow: flashFinish?'0 0 0 3px rgba(217,122,67,0.35)':'none'}}>
+                <div style={C.head}>
+                  <span style={C.mono}>Order settings</span>
+                </div>
+                <div style={{padding:'10px 12px 12px'}}>
+                  <p style={{fontSize:13,color:'#2B2A28',fontWeight:500,marginBottom:2}}>Finish <span style={{color:'#D97A43'}}>*</span></p>
+                  <p style={{fontSize:11,color:'#8A6F5A',marginBottom:8,lineHeight:1.4}}>Surface only. Both are pro photo paper. Applies to all photos.</p>
+                  <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:6}}>
+                    {(['lustre','gloss'] as const).map(f=>{
+                      const isActive = finish===f
+                      return (
+                        <button key={f} onClick={()=>setFinish(f)}
+                          style={{padding:'9px 10px',background:isActive?'#F2D5C0':'#F7F3EE',color:isActive?'#8A3A10':'#2B2A28',border:`1px solid ${isActive?'#D97A43':'rgba(43,42,40,0.15)'}`,borderRadius:7,cursor:'pointer',textAlign:'left',fontFamily:'inherit'}}>
+                          <div style={{fontSize:12,fontWeight:500,textTransform:'capitalize',marginBottom:2}}>{f}</div>
+                          <div style={{fontSize:10,opacity:0.8,lineHeight:1.3}}>{f==='lustre'?'Semi-matte, soft sheen':'Shiny, vivid color'}</div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
             {/* Wraps to new rows rather than running off the side of the phone.
                 A sideways strip meant the order kept growing out of view. */}
             <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill, minmax(190px, 1fr))',gap:12,paddingBottom:12}}>
