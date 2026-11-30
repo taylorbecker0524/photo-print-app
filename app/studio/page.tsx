@@ -591,6 +591,20 @@ export default function StudioPage(){
   // overrides to any newly-added selected photo via a sync effect.
   const [bulkDateOverride,setBulkDateOverride]=useState('')  // FIX 13: 'YYYY-MM-DD' or '' for no override
   const [editingDateFor,setEditingDateFor]=useState<string|null>(null)
+  /**
+   * The checkout button names whatever is blocking the order, and until now
+   * that was all it did. "Choose finish" sat at the bottom of a long page
+   * pointing at a control the customer had scrolled past and could not see -
+   * a dead end wearing the clothes of a call to action. It takes you there
+   * now, and the card flashes so you can find it among the others.
+   */
+  const finishRef=useRef<HTMLDivElement|null>(null)
+  const photoGridRef=useRef<HTMLDivElement|null>(null)
+  const [flashFinish,setFlashFinish]=useState(false)
+  const jumpTo=(ref:React.MutableRefObject<HTMLDivElement|null>, flash?:()=>void)=>{
+    ref.current?.scrollIntoView({behavior:'smooth',block:'center'})
+    if(flash) flash()
+  }
   const [isMobile,setIsMobile]=useState(false)
   // FIX A1 (P0 launch blocker): upload state for the photo-upload-then-checkout flow
   const [uploadState,setUploadState]=useState<{active:boolean;current:number;total:number;error:string}>({active:false,current:0,total:0,error:''})
@@ -1441,7 +1455,7 @@ export default function StudioPage(){
         ))}
       </div>
 
-      <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16,flexWrap:'wrap',gap:8}}>
+      <div ref={photoGridRef} style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16,flexWrap:'wrap',gap:8}}>
         <h2 style={{fontFamily:'Georgia, serif',fontSize:26,fontWeight:400,color:'#2B2A28'}}>Your photos</h2>
         <div style={{display:'flex',gap:8}}>
           {/* Sits with the actions rather than beside the "Your photos" heading:
@@ -1622,7 +1636,10 @@ export default function StudioPage(){
             )}
 
             {/* FIX (Finish): Order Settings card — applies to entire order, required */}
-            <div style={C.card}>
+            <div ref={finishRef} style={{...C.card,
+              transition:'box-shadow .35s, border-color .35s',
+              borderColor: flashFinish?'#D97A43':'rgba(43,42,40,0.1)',
+              boxShadow: flashFinish?'0 0 0 3px rgba(217,122,67,0.35)':'none'}}>
               <div style={C.head}>
                 <span style={C.mono}>Order settings</span>
               </div>
@@ -2082,7 +2099,17 @@ export default function StudioPage(){
                   </>
                 )}
               </div>
-              <button onClick={()=>goToCheckout()} disabled={uploadState.active||!finish||belowMinimum} style={{...C.accent,width:'auto',padding:'13px 24px',fontSize:13,flexShrink:0,opacity:(uploadState.active||!finish||belowMinimum)?0.5:1,cursor:(uploadState.active||!finish||belowMinimum)?'not-allowed':'pointer'}}>
+              {/* Dimmed while something is missing, but never inert: a button
+                  that names a blocker should be the way to reach it. */}
+              <button
+                onClick={()=>{
+                  if(uploadState.active) return
+                  if(!finish){ jumpTo(finishRef,()=>{setFlashFinish(true);setTimeout(()=>setFlashFinish(false),1600)}); return }
+                  if(belowMinimum){ jumpTo(photoGridRef); return }
+                  goToCheckout()
+                }}
+                disabled={uploadState.active}
+                style={{...C.accent,width:'auto',padding:'13px 24px',fontSize:13,flexShrink:0,opacity:(uploadState.active||!finish||belowMinimum)?0.5:1,cursor:uploadState.active?'not-allowed':'pointer'}}>
                 {uploadState.active?'Uploading…':!finish?'Choose finish':belowMinimum?`Add ${MIN_ORDER_QTY-totalQty} more`:'Checkout'}
               </button>
             </div>
