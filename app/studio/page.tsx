@@ -2085,6 +2085,15 @@ export default function StudioPage(){
                       <p style={{ fontSize: 11, color: "#F5A878", margin: "6px 0 0", lineHeight: 1.45 }}>
                         &#9888; {datelessCount===1?"1 photo has no date":datelessCount+" photos have no date"}
                         {!isMobile&&" - the corner will print blank. Review your order to make any final updates."}
+                        {' '}
+                        {/* The question occurs to people here, looking at the
+                            count, not two screens later. New tab so a cart
+                            they have been building is never navigated away
+                            from to read an explanation. */}
+                        <a href="/faq#no-date" target="_blank" rel="noopener noreferrer"
+                          style={{color:'#F7F3EE',textDecoration:'underline',whiteSpace:'nowrap'}}>
+                          {isMobile?'Why?':'Why does this happen?'}
+                        </a>
                       </p>
                     )}
                     {softCount>0&&(
