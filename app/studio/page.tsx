@@ -2055,9 +2055,14 @@ export default function StudioPage(){
                       </p>
                     )}
                     {datelessCount>0&&(
+                      // Short on a phone. The bar shares its width with the
+                      // button, so the full sentence wrapped to four lines and
+                      // ate a third of the screen - and every card just above
+                      // already says what a missing date costs and offers the
+                      // fix, so the count is all this line owes anyone.
                       <p style={{ fontSize: 11, color: "#F5A878", margin: "6px 0 0", lineHeight: 1.45 }}>
-                        &#9888; {datelessCount===1?"1 photo has no date":datelessCount+" photos have no date"} - the corner will print blank.
-                        {' '}Review your order to make any final updates.
+                        &#9888; {datelessCount===1?"1 photo has no date":datelessCount+" photos have no date"}
+                        {!isMobile&&" - the corner will print blank. Review your order to make any final updates."}
                       </p>
                     )}
                     {softCount>0&&(
