@@ -35,7 +35,9 @@ export default function FaqPage() {
         that date in your browser and use it for the stamp. We never guess.
       </p>
 
-      <h3 style={q}>Why does my photo have no date?</h3>
+      {/* Linked to from the studio and the payment page. scrollMarginTop keeps
+          the heading clear of the header when the browser jumps to it. */}
+      <h3 id="no-date" style={{ ...q, scrollMarginTop: 90 }}>Why does my photo have no date?</h3>
       <p style={p}>
         Because something along the way removed it. The photo still looks identical, but the hidden information is gone.
         The usual causes, in rough order of how often we see them:

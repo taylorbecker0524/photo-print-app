@@ -210,6 +210,30 @@ function itemResolutionNote(item:OrderItem,all:Photo[]):string|null{
 }
 
 
+/**
+ * True when this print would come out with nothing stamped on it.
+ *
+ * The date IS the product, so a print without one is a defect rather than a
+ * preference — with one exception: a customer who has set the stamp style to
+ * "none" has said plainly that they want a clean print, and nagging them about
+ * a choice they made on purpose is how a helpful warning turns into noise.
+ *
+ * Deliberately indifferent to the time: a print showing 4:32 and no date still
+ * fails the thing people buy this for.
+ */
+/** What the editor pushes into a cart line. Everything else is a look. */
+const DATE_FIELDS = ['capturedAt','capturedAtOverride','hasExifDate','showDate'] as const
+
+function itemMissingDate(item: OrderItem): boolean {
+  if (item.stamp.style === 'none') return false
+  return !(item.stamp.showDate && effectiveCapturedAt(item.stamp))
+}
+
+/** The date we could stamp without asking, if the customer says yes. */
+function knownDateFor(item: OrderItem): string | null {
+  return effectiveCapturedAt(item.stamp)
+}
+
 // GPS is deliberately NOT requested any more. The stamp no longer prints a
 // location, so reading the customer's coordinates would be collecting something
 // we have no use for — and the parse is cheaper without it.
@@ -262,22 +286,31 @@ function Toggle({checked,onChange}:{checked:boolean;onChange:()=>void}){
   </button>
 }
 
-function StampBullets({stamp,filter}:{stamp:StampConfig;filter:Filter}){
-  const items=[]
+function StampBullets({stamp,filter,onEditDate}:{stamp:StampConfig;filter:Filter;onEditDate?:()=>void}){
+  // A date that is already correct still needs a way in. Without one, the only
+  // editable dates are the broken ones, and a customer who picked the wrong
+  // day is back to deleting the line and starting over - the exact dead end
+  // this whole control exists to remove.
+  const items:{t:string;isDate?:boolean}[]=[]
   const cap = effectiveCapturedAt(stamp)
-  if(stamp.showDate&&cap) items.push(fmtDate(cap,stamp.dateFormat??'classic'))
-  if(stamp.showTime&&cap) items.push(fmtTime(cap))
+  if(stamp.showDate&&cap) items.push({t:fmtDate(cap,stamp.dateFormat??'classic'),isDate:true})
+  if(stamp.showTime&&cap) items.push({t:fmtTime(cap)})
   if(stamp.style!=='none'){
-    items.push(`${stamp.style==='burn'?'Classic burn':'Overlay'} - ${stamp.position==='bl'?'bottom left':stamp.position==='br'?'bottom right':stamp.position==='tl'?'top left':'top right'}`)
+    items.push({t:`${stamp.style==='burn'?'Classic burn':'Overlay'} - ${stamp.position==='bl'?'bottom left':stamp.position==='br'?'bottom right':stamp.position==='tl'?'top left':'top right'}`})
   }
-  if(filter!=='original') items.push(`${FILTERS.find(f=>f.key===filter)?.label} filter`)
+  if(filter!=='original') items.push({t:`${FILTERS.find(f=>f.key===filter)?.label} filter`})
   return (
     <div style={{borderTop:'0.5px solid rgba(43,42,40,0.08)',paddingTop:8,marginBottom:8}}>
       <div style={{fontFamily:'Courier New, monospace',fontSize:10,color:'#8A6F5A',textTransform:'uppercase',letterSpacing:'0.06em',marginBottom:5}}>Stamp details</div>
       {items.length===0?<div style={{fontSize:11,color:'#C4B5A5',fontStyle:'italic'}}>No stamp applied</div>:
         items.map((item,i)=>(
           <div key={i} style={{display:'flex',alignItems:'center',gap:6,fontSize:11,color:'#8A6F5A',marginBottom:3}}>
-            <span style={{color:'#E8841A',fontSize:8}}>●</span>{item}
+            <span style={{color:'#E8841A',fontSize:8}}>●</span>
+            <span>{item.t}</span>
+            {item.isDate&&onEditDate&&(
+              <button onClick={onEditDate} title="Change this date" aria-label="Change this date"
+                style={{background:'none',border:'none',padding:'5px 7px',margin:'-5px 0',cursor:'pointer',color:'#D97A43',fontSize:13,lineHeight:1}}>&#9998;</button>
+            )}
           </div>
         ))
       }
@@ -548,7 +581,6 @@ export default function StudioPage(){
   const [previewIndex,setPreviewIndex]=useState(0)
   const [selectedIds,setSelectedIds]=useState<Set<string>>(new Set())
   const [renameValue,setRenameValue]=useState('')
-  const [addedState,setAddedState]=useState(false)
   const [showSessionPrompt,setShowSessionPrompt]=useState(false)
   const [pendingFiles,setPendingFiles]=useState<FileList|null>(null)
   // Reading EXIF and dimensions for a large import takes real time. Without a
@@ -558,6 +590,21 @@ export default function StudioPage(){
   // for bulk text fields. When the selection changes, we re-apply current
   // overrides to any newly-added selected photo via a sync effect.
   const [bulkDateOverride,setBulkDateOverride]=useState('')  // FIX 13: 'YYYY-MM-DD' or '' for no override
+  const [editingDateFor,setEditingDateFor]=useState<string|null>(null)
+  /**
+   * The checkout button names whatever is blocking the order, and until now
+   * that was all it did. "Choose finish" sat at the bottom of a long page
+   * pointing at a control the customer had scrolled past and could not see -
+   * a dead end wearing the clothes of a call to action. It takes you there
+   * now, and the card flashes so you can find it among the others.
+   */
+  const finishRef=useRef<HTMLDivElement|null>(null)
+  const photoGridRef=useRef<HTMLDivElement|null>(null)
+  const [flashFinish,setFlashFinish]=useState(false)
+  const jumpTo=(ref:React.MutableRefObject<HTMLDivElement|null>, flash?:()=>void)=>{
+    ref.current?.scrollIntoView({behavior:'smooth',block:'center'})
+    if(flash) flash()
+  }
   const [isMobile,setIsMobile]=useState(false)
   // FIX A1 (P0 launch blocker): upload state for the photo-upload-then-checkout flow
   const [uploadState,setUploadState]=useState<{active:boolean;current:number;total:number;error:string}>({active:false,current:0,total:0,error:''})
@@ -708,6 +755,24 @@ export default function StudioPage(){
   },[])
 
   const activePhoto=photos.find(p=>p.id===activePhotoId)
+  /**
+   * "Added to order" is a fact about the cart, not a flag to remember.
+   *
+   * It was a boolean that six different handlers had to switch off by hand,
+   * and the moment the cart started following the editor it began lying in
+   * both directions. Asking the cart is both shorter and always right: the
+   * button is spent only while a line matches this photo exactly as it
+   * stands. Change the filter and the match breaks, so the button comes back
+   * to life and offers a second print with the new look - which is how one
+   * photo gets ordered two ways.
+   */
+  const activeAlreadyInOrder = !!activePhoto && orderItems.some(i=>
+    i.photoId===activePhoto.id &&
+    i.size===activePhoto.size &&
+    i.filter===activePhoto.filter &&
+    JSON.stringify(i.stamp)===JSON.stringify(activePhoto.stamp) &&
+    JSON.stringify(i.crop??DEFAULT_CROP)===JSON.stringify(activePhoto.crop??DEFAULT_CROP)
+  )
   const selectedPhotos=Array.from(selectedIds).map(id=>photos.find(p=>p.id===id)).filter(Boolean) as Photo[]
   const previewPhoto=selectedPhotos.length>1?selectedPhotos[previewIndex]:activePhoto
   const totalQty=orderItems.reduce((s,i)=>s+i.quantity,0)
@@ -718,6 +783,11 @@ export default function StudioPage(){
   // chosen. Counted from orderItems because that is what actually gets printed,
   // and looked up against photos for the dimensions we measured at upload.
   const softCount=orderItems.filter(i=>{const p=photos.find(ph=>ph.id===i.photoId);return p?isTooSmallForPrint(i.size,p.width,p.height):false}).length
+  // Counted by PHOTO, not by cart line: the same picture ordered at two sizes
+  // is one thing to go and fix, and saying "2 photos" when there is one photo
+  // on screen reads as a bug.
+  const datelessPhotoIds=Array.from(new Set(orderItems.filter(itemMissingDate).map(i=>i.photoId)))
+  const datelessCount=datelessPhotoIds.length
   const isMultiSelect = selectedIds.size > 1
 
 
@@ -886,8 +956,38 @@ export default function StudioPage(){
      previewPhoto?.size,previewPhoto?.crop?.mode,previewPhoto?.crop?.zoom,previewPhoto?.crop?.cx,previewPhoto?.crop?.cy,
      previewIndex,fontsReady])
 
-  const updatePhoto=(id:string,u:Partial<Photo>)=>{setPhotos(prev=>prev.map(p=>p.id===id?{...p,...u}:p));setAddedState(false)}
-  const updateStamp=(id:string,u:Partial<StampConfig>)=>{setPhotos(prev=>prev.map(p=>p.id===id?{...p,stamp:{...p.stamp,...u}}:p));setAddedState(false)}
+  /**
+   * Keep the cart's DATE in step with an edit made in the editor.
+   *
+   * A date is a fact about the photograph, so fixing one fixes every print of
+   * it - and the cart's "no date" warning stops contradicting a date the
+   * customer can already see in the preview. That warning was the only thing
+   * here that actively lied: a line kept its own frozen copy of the stamp, so
+   * the panel put a date on the photo and the cart went on insisting the
+   * print would come out blank. It would have.
+   *
+   * The LOOK of a print - its filter, stamp style, position, size - is not a
+   * fact but a choice, and it stays with the print it was added as. That is
+   * what lets one photo be ordered two ways: change the filter, press Add to
+   * order, and the line already in the cart is left exactly as it was. A
+   * mismatch there is visible in the card's own stamp details, so nothing is
+   * hidden; only the date needed rescuing.
+   */
+  const syncOrderDate=(ids:string[], patch:Partial<StampConfig>)=>{
+    const dated:Partial<StampConfig>={}
+    for(const k of DATE_FIELDS) if(k in patch) (dated as Record<string,unknown>)[k]=patch[k]
+    if(!ids.length || !Object.keys(dated).length) return
+    const want=new Set(ids)
+    setOrderItems(prev=>prev.map(i=>want.has(i.photoId)?{...i,stamp:{...i.stamp,...dated}}:i))
+  }
+  const updatePhoto=(id:string,u:Partial<Photo>)=>{
+    setPhotos(prev=>prev.map(p=>p.id===id?{...p,...u}:p))
+  }
+  const updateStamp=(id:string,u:Partial<StampConfig>)=>{
+    setPhotos(prev=>prev.map(p=>p.id===id?{...p,stamp:{...p.stamp,...u}}:p))
+    syncOrderDate([id],u)
+  }
+
   /**
    * A saved crop reaches the cart immediately, unlike a filter or a stamp,
    * which wait to be re-added. That asymmetry is deliberate: someone who opens
@@ -912,12 +1012,11 @@ export default function StudioPage(){
   const applyBulkStamp=(u: Partial<StampConfig>)=>{
     const ids=Array.from(selectedIds)
     setPhotos(prev=>prev.map(p=>ids.includes(p.id)?{...p,stamp:{...p.stamp,...u}}:p))
-    setAddedState(false)
+    syncOrderDate(ids,u)
   }
   const applyBulkSize=(size: string)=>{
     const ids=Array.from(selectedIds)
     setPhotos(prev=>prev.map(p=>ids.includes(p.id)?{...p,size}:p))
-    setAddedState(false)
   }
   // FIX 12/17a: when bulk text/date overrides change (user typed) push to all selected.
   // When selection changes, push current override to newly-added photos.
@@ -928,17 +1027,17 @@ export default function StudioPage(){
     const lastIds = lastBulkSync.current.ids
     const newlyAdded = currentIds.filter(id=>!lastIds.includes(id))
     if(newlyAdded.length>0){
-      setPhotos(prev=>prev.map(p=>{
-        if(!newlyAdded.includes(p.id)) return p
-        const stampUpdates: Partial<StampConfig> = {}
-        if(bulkDateOverride){
-          const[y,m,d]=bulkDateOverride.split('-')
-          const dt=new Date(+y,+m-1,+d,12,0,0)
-          stampUpdates.capturedAtOverride = dt.toISOString()
-          stampUpdates.showDate = true
-        }
-        return Object.keys(stampUpdates).length>0 ? {...p,stamp:{...p.stamp,...stampUpdates}} : p
-      }))
+      const stampUpdates: Partial<StampConfig> = {}
+      if(bulkDateOverride){
+        const[y,m,d]=bulkDateOverride.split('-')
+        const dt=new Date(+y,+m-1,+d,12,0,0)
+        stampUpdates.capturedAtOverride = dt.toISOString()
+        stampUpdates.showDate = true
+      }
+      if(Object.keys(stampUpdates).length>0){
+        setPhotos(prev=>prev.map(p=>newlyAdded.includes(p.id)?{...p,stamp:{...p.stamp,...stampUpdates}}:p))
+        syncOrderDate(newlyAdded,stampUpdates)
+      }
     }
     lastBulkSync.current = {ids:currentIds, dateOverride:bulkDateOverride}
   },[selectedIds, bulkDateOverride])
@@ -974,7 +1073,6 @@ export default function StudioPage(){
       setPreviewIndex(Math.max(0,remaining.indexOf(id)))
       setActivePhotoId(id)
     }
-    setAddedState(false)
   }
 
   // Select or clear every photo at once.
@@ -988,14 +1086,12 @@ export default function StudioPage(){
       setSelectedIds(new Set())
       setActivePhotoId(null)
       setPreviewIndex(0)
-      setAddedState(false)
       return
     }
     const ids=photos.map(p=>p.id)
     setSelectedIds(new Set(ids))
     setPreviewIndex(0)
     setActivePhotoId(ids[0] ?? null)
-    setAddedState(false)
   }
 
   // Per-batch select, for when photos arrived in more than one upload. Stamping
@@ -1011,7 +1107,6 @@ export default function StudioPage(){
     const remaining=Array.from(next)
     setPreviewIndex(0)
     setActivePhotoId(remaining.length>0?remaining[0]:null)
-    setAddedState(false)
   }
 
   // Re-adding one photo whose print-quality copy did not survive.
@@ -1062,7 +1157,41 @@ export default function StudioPage(){
       if(existing) return prev.map(i=>i.id===existing.id?{...i,quantity:i.quantity+1}:i)
       return[...prev,{id:Math.random().toString(36).slice(2),photoId:photo.id,url:photo.url,fileName:photo.fileName,filter:photo.filter,stamp:{...photo.stamp},size:photo.size,crop:{...(photo.crop??DEFAULT_CROP)},quantity:1}]
     })
-    setAddedState(true)
+  }
+
+  /**
+   * Put a date on a photo from inside the cart.
+   *
+   * Writes to the photo AND to every cart line made from it, on purpose. A
+   * date is a fact about the photograph, not about one print of it: letting
+   * the 4x6 say May and the 5x7 say nothing would be two truths for one
+   * picture, and nobody has ever wanted that. It also keeps the cart honest
+   * with the editor, which is the whole reason this control exists — the cart
+   * used to be a frozen copy, so the only way to fix a date was to delete the
+   * line and add it again.
+   *
+   * Pass no date to simply switch on one the photo already carries.
+   */
+  const applyDateFromCart=(photoId:string, iso?:string)=>{
+    // capturedAtOverride, never capturedAt: the original stays on the photo,
+    // and because the override is what effectiveCapturedAt reads first, an
+    // edit here always takes. Writing capturedAt on a photo that already had
+    // an override would look like the date simply refused to change.
+    const patch:Partial<StampConfig> = iso
+      ? {capturedAtOverride:iso, hasExifDate:true, showDate:true}
+      : {showDate:true}
+    setPhotos(prev=>prev.map(p=>p.id===photoId?{...p,stamp:{...p.stamp,...patch}}:p))
+    setOrderItems(prev=>prev.map(i=>i.photoId===photoId?{...i,stamp:{...i.stamp,...patch}}:i))
+  }
+
+  /**
+   * The way back out. Switching the stamp off rather than erasing the date
+   * means the card reverts to "Date stamp is switched off" with its one-tap
+   * undo, so nobody can reach a state they cannot reverse from the cart.
+   */
+  const clearDateFromCart=(photoId:string)=>{
+    setPhotos(prev=>prev.map(p=>p.id===photoId?{...p,stamp:{...p.stamp,showDate:false}}:p))
+    setOrderItems(prev=>prev.map(i=>i.photoId===photoId?{...i,stamp:{...i.stamp,showDate:false}}:i))
   }
 
   const updateOrderQty=(itemId:string,delta:number)=>setOrderItems(prev=>prev.map(i=>i.id===itemId?{...i,quantity:Math.max(0,i.quantity+delta)}:i).filter(i=>i.quantity>0))
@@ -1326,7 +1455,7 @@ export default function StudioPage(){
         ))}
       </div>
 
-      <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16,flexWrap:'wrap',gap:8}}>
+      <div ref={photoGridRef} style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16,flexWrap:'wrap',gap:8}}>
         <h2 style={{fontFamily:'Georgia, serif',fontSize:26,fontWeight:400,color:'#2B2A28'}}>Your photos</h2>
         <div style={{display:'flex',gap:8}}>
           {/* Sits with the actions rather than beside the "Your photos" heading:
@@ -1426,7 +1555,6 @@ export default function StudioPage(){
                           // grid can wipe a selection; only the Clear button does.
                           if(selectedIds.size>0){ toggleSelect(photo.id); return }
                           setActivePhotoId(photo.id===activePhotoId?null:photo.id)
-                          setAddedState(false)
                         }}
                           style={{aspectRatio:'1',borderRadius:10,overflow:'hidden',border:`2.5px solid ${isActive||isSel?'#D97A43':'transparent'}`,cursor:'pointer',position:'relative'}}>
                           {/* FIX 8: removed filter style from grid thumbnails */}
@@ -1507,29 +1635,6 @@ export default function StudioPage(){
               </div>
             )}
 
-            {/* FIX (Finish): Order Settings card — applies to entire order, required */}
-            <div style={C.card}>
-              <div style={C.head}>
-                <span style={C.mono}>Order settings</span>
-              </div>
-              <div style={{padding:'10px 12px 12px'}}>
-                <p style={{fontSize:13,color:'#2B2A28',fontWeight:500,marginBottom:2}}>Finish <span style={{color:'#D97A43'}}>*</span></p>
-                <p style={{fontSize:11,color:'#8A6F5A',marginBottom:8,lineHeight:1.4}}>Surface only. Both are pro photo paper. Applies to all photos.</p>
-                <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:6}}>
-                  {(['lustre','gloss'] as const).map(f=>{
-                    const isActive = finish===f
-                    return (
-                      <button key={f} onClick={()=>setFinish(f)}
-                        style={{padding:'9px 10px',background:isActive?'#F2D5C0':'#F7F3EE',color:isActive?'#8A3A10':'#2B2A28',border:`1px solid ${isActive?'#D97A43':'rgba(43,42,40,0.15)'}`,borderRadius:7,cursor:'pointer',textAlign:'left',fontFamily:'inherit'}}>
-                        <div style={{fontSize:12,fontWeight:500,textTransform:'capitalize',marginBottom:2}}>{f}</div>
-                        <div style={{fontSize:10,opacity:0.8,lineHeight:1.3}}>{f==='lustre'?'Semi-matte, soft sheen':'Shiny, vivid color'}</div>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            </div>
-
             {/* FILTER */}
             <div style={C.card}>
               <div style={C.head}>
@@ -1554,12 +1659,16 @@ export default function StudioPage(){
               <div style={C.card}>
                 <div style={C.head}><span style={C.mono}>Timestamp</span></div>
                 <div style={{padding:'8px 16px 14px'}}>
-                  {activePhoto.stamp.capturedAt ? (
+                  {effectiveCapturedAt(activePhoto.stamp) ? (
                     <div style={C.togRow}>
                       <div style={{flex:1}}>
                         <p style={{fontSize:14,color:'#2B2A28',fontWeight:500,marginBottom:4}}>Date</p>
-                        <input type="date" defaultValue={activePhoto.stamp.capturedAt.slice(0,10)}
-                          onChange={e=>{if(e.target.value){const dt=new Date(activePhoto.stamp.capturedAt!);const[y,m,d]=e.target.value.split('-');dt.setFullYear(+y,+m-1,+d);updateStamp(activePhoto.id,{capturedAt:dt.toISOString(),hasExifDate:true})}}}
+                        {/* Keyed by photo, so selecting a different photo
+                            remounts the input. An uncontrolled input at the
+                            same position keeps the DOM node, and the previous
+                            photo's date with it. */}
+                        <input type="date" key={activePhoto.id} defaultValue={effectiveCapturedAt(activePhoto.stamp)!.slice(0,10)}
+                          onChange={e=>{if(e.target.value){const dt=new Date(effectiveCapturedAt(activePhoto.stamp)!);const[y,m,d]=e.target.value.split('-');dt.setFullYear(+y,+m-1,+d);updateStamp(activePhoto.id,{capturedAtOverride:dt.toISOString(),hasExifDate:true})}}}
                           style={{...C.input,fontSize:13,padding:'8px 10px'}}/>
                         <div style={{display:'flex',gap:6,marginTop:6}}>
                           {/* The classic label shows the real output: the date back's own format. */}
@@ -1577,22 +1686,22 @@ export default function StudioPage(){
                     <div style={{padding:'10px 0',borderBottom:'0.5px solid rgba(43,42,40,0.06)'}}>
                       <p style={{fontSize:14,color:'#2B2A28',fontWeight:500,marginBottom:4}}>Date</p>
                       <p style={{fontSize:11,color:'#D97A43',marginBottom:6}}>No date found - add one:</p>
-                      <input type="date" onChange={e=>{if(e.target.value){const[y,m,d]=e.target.value.split('-');const dt=new Date(+y,+m-1,+d,12);updateStamp(activePhoto.id,{capturedAt:dt.toISOString(),hasExifDate:true,showDate:true})}}}
+                      <input type="date" onChange={e=>{if(e.target.value){const[y,m,d]=e.target.value.split('-');const dt=new Date(+y,+m-1,+d,12);updateStamp(activePhoto.id,{capturedAtOverride:dt.toISOString(),hasExifDate:true,showDate:true})}}}
                         style={{...C.input,fontSize:13,padding:'8px 10px'}}/>
                     </div>
                   )}
                   <div style={C.togRow}>
                     <div style={{flex:1}}>
                       <p style={{fontSize:14,color:'#2B2A28',fontWeight:500,marginBottom:4}}>Time</p>
-                      {activePhoto.stamp.capturedAt?(
-                        <input type="time" defaultValue={activePhoto.stamp.capturedAt.slice(11,16)}
-                          onChange={e=>{if(e.target.value&&activePhoto.stamp.capturedAt){const dt=new Date(activePhoto.stamp.capturedAt);const[h,m]=e.target.value.split(':');dt.setHours(+h,+m);updateStamp(activePhoto.id,{capturedAt:dt.toISOString()})}}}
+                      {effectiveCapturedAt(activePhoto.stamp)?(
+                        <input type="time" key={activePhoto.id} defaultValue={effectiveCapturedAt(activePhoto.stamp)!.slice(11,16)}
+                          onChange={e=>{const cap=effectiveCapturedAt(activePhoto.stamp);if(e.target.value&&cap){const dt=new Date(cap);const[h,m]=e.target.value.split(':');dt.setHours(+h,+m);updateStamp(activePhoto.id,{capturedAtOverride:dt.toISOString()})}}}
                           style={{...C.input,fontSize:13,padding:'8px 10px'}}/>
                       ):(
                         <p style={{fontSize:12,color:'#C4B5A5'}}>Add date first</p>
                       )}
                     </div>
-                    <Toggle checked={activePhoto.stamp.showTime&&!!activePhoto.stamp.capturedAt} onChange={()=>updateStamp(activePhoto.id,{showTime:!activePhoto.stamp.showTime})}/>
+                    <Toggle checked={activePhoto.stamp.showTime&&!!effectiveCapturedAt(activePhoto.stamp)} onChange={()=>updateStamp(activePhoto.id,{showTime:!activePhoto.stamp.showTime})}/>
                   </div>
                 </div>
               </div>
@@ -1650,9 +1759,9 @@ export default function StudioPage(){
 
             {/* SINGLE-PHOTO Add to order */}
             {activePhoto&&!isMultiSelect&&(
-              <button onClick={()=>addToOrder(activePhoto)} disabled={addedState}
-                style={{...C.accent,background:addedState?'#C4B5A5':'#D97A43',cursor:addedState?'default':'pointer'}}>
-                {addedState?'Added to order ✓':'Add to order with these settings'}
+              <button onClick={()=>addToOrder(activePhoto)} disabled={activeAlreadyInOrder}
+                style={{...C.accent,background:activeAlreadyInOrder?'#C4B5A5':'#D97A43',cursor:activeAlreadyInOrder?'default':'pointer'}}>
+                {activeAlreadyInOrder?'Added to order ✓':'Add to order with these settings'}
               </button>
             )}
 
@@ -1809,6 +1918,37 @@ export default function StudioPage(){
               <h2 style={{fontFamily:'Georgia, serif',fontSize:26,fontWeight:400,color:'#2B2A28'}}>In your order</h2>
               <span style={{fontFamily:'Courier New, monospace',fontSize:11,color:'#8A6F5A'}}>{totalQty} prints</span>
             </div>
+            {/* Finish lives with the ORDER, not in the photo editor.
+                  It used to sit in the right-hand panel, which only renders
+                  while a photo is selected - so a customer who added prints
+                  and then deselected had a checkout button reading "Choose
+                  finish" and no finish control anywhere on the page. Blocked,
+                  with nothing to click. It belongs next to the order it
+                  applies to. */}
+              <div ref={finishRef} style={{...C.card,
+                transition:'box-shadow .35s, border-color .35s',
+                borderColor: flashFinish?'#D97A43':'rgba(43,42,40,0.1)',
+                boxShadow: flashFinish?'0 0 0 3px rgba(217,122,67,0.35)':'none'}}>
+                <div style={C.head}>
+                  <span style={C.mono}>Order settings</span>
+                </div>
+                <div style={{padding:'10px 12px 12px'}}>
+                  <p style={{fontSize:13,color:'#2B2A28',fontWeight:500,marginBottom:2}}>Finish <span style={{color:'#D97A43'}}>*</span></p>
+                  <p style={{fontSize:11,color:'#8A6F5A',marginBottom:8,lineHeight:1.4}}>Surface only. Both are pro photo paper. Applies to all photos.</p>
+                  <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:6}}>
+                    {(['lustre','gloss'] as const).map(f=>{
+                      const isActive = finish===f
+                      return (
+                        <button key={f} onClick={()=>setFinish(f)}
+                          style={{padding:'9px 10px',background:isActive?'#F2D5C0':'#F7F3EE',color:isActive?'#8A3A10':'#2B2A28',border:`1px solid ${isActive?'#D97A43':'rgba(43,42,40,0.15)'}`,borderRadius:7,cursor:'pointer',textAlign:'left',fontFamily:'inherit'}}>
+                          <div style={{fontSize:12,fontWeight:500,textTransform:'capitalize',marginBottom:2}}>{f}</div>
+                          <div style={{fontSize:10,opacity:0.8,lineHeight:1.3}}>{f==='lustre'?'Semi-matte, soft sheen':'Shiny, vivid color'}</div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
             {/* Wraps to new rows rather than running off the side of the phone.
                 A sideways strip meant the order kept growing out of view. */}
             <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill, minmax(190px, 1fr))',gap:12,paddingBottom:12}}>
@@ -1829,7 +1969,73 @@ export default function StudioPage(){
                         <div style={{ fontSize: 11, color: "#8A5A12", background: "#FAEEDA", border: "1px solid rgba(217,122,67,.3)", borderRadius: 8, padding: "6px 8px", marginTop: 6, lineHeight: 1.4 }}>{n}</div>
                       ):null
                     })()}
-                    <StampBullets stamp={item.stamp} filter={item.filter}/>
+                    {itemMissingDate(item)&&(()=>{
+                      // Two different problems wearing the same symptom. If we
+                      // found a date and the toggle is simply off, saying "no
+                      // date" is wrong and sends her hunting for one she
+                      // already has; if the file never carried one, telling her
+                      // it is switched off sends her looking for a switch that
+                      // would not help. Name the actual cause, then offer the
+                      // fix that matches it.
+                      const known=knownDateFor(item)
+                      // A stamp can be set to show the time and not the date,
+                      // in which case something DOES print - just not what she
+                      // was promised. Saying "won't be stamped" there would be
+                      // a lie the customer can see on the paper.
+                      const consequence=item.stamp.showTime&&known
+                        ? 'only the time will print.'
+                        : <>this print won&rsquo;t be stamped.</>
+                      return (
+                        <div style={{fontSize:11,color:'#8A3A10',background:'#FAEEDA',border:'1px solid rgba(217,122,67,.45)',borderRadius:8,padding:'7px 9px',marginTop:6,lineHeight:1.45}}>
+                          <div style={{display:'flex',gap:6,alignItems:'flex-start'}}>
+                            <span aria-hidden="true">&#9888;</span>
+                            <span>
+                              <strong style={{fontWeight:600}}>{known?'Date stamp is switched off':'No date on this photo'}</strong>
+                              {' - '}{consequence}
+                            </span>
+                          </div>
+                          <div style={{color:'#8A5A12',margin:'3px 0 7px 17px'}}>
+                            {known?`We found ${fmtDate(known,item.stamp.dateFormat??'classic')} on this photo.`:"Add one and we'll stamp it:"}
+                          </div>
+                          {known?(
+                            // We already know the date, so asking anyone to type
+                            // it would be asking them to tell us something we
+                            // could have told them. Show the real stamp text on
+                            // the button: one tap, and what they tapped is
+                            // exactly what lands on the paper.
+                            <button onClick={()=>applyDateFromCart(item.photoId)}
+                              style={{width:'100%',padding:'7px 8px',fontFamily:'Courier New, monospace',fontSize:12,letterSpacing:'0.04em',border:'1px solid #D97A43',borderRadius:6,background:'#D97A43',color:'#F7F3EE',cursor:'pointer'}}>
+                              Turn it on - stamp {fmtDate(known,item.stamp.dateFormat??'classic')}
+                            </button>
+                          ):(
+                            // Nothing in the file to go on. A native date input
+                            // is a scroll wheel on a phone rather than a
+                            // keyboard, which is the difference between fixing
+                            // this here and giving up on it.
+                            <input type="date" aria-label="Date to stamp on this print"
+                              onChange={e=>{if(e.target.value){const[y,m,d]=e.target.value.split('-');const dt=new Date(+y,+m-1,+d,12);applyDateFromCart(item.photoId,dt.toISOString())}}}
+                              style={{...C.input,fontSize:12,padding:'6px 8px'}}/>
+                          )}
+                        </div>
+                      )
+                    })()}
+                    <StampBullets stamp={item.stamp} filter={item.filter}
+                      onEditDate={()=>setEditingDateFor(editingDateFor===item.id?null:item.id)}/>
+                    {editingDateFor===item.id&&(
+                      <div style={{background:'#F7F3EE',border:'1px solid rgba(43,42,40,0.15)',borderRadius:8,padding:'8px 9px',marginBottom:8}}>
+                        <div style={{fontFamily:'Courier New, monospace',fontSize:10,color:'#8A6F5A',textTransform:'uppercase',letterSpacing:'0.06em',marginBottom:5}}>Change the date</div>
+                        {/* Uncontrolled on purpose. Binding value here would
+                            fight the native picker, which reports an empty
+                            string part-way through a keyboard entry. */}
+                        <input type="date" defaultValue={(knownDateFor(item)??'').slice(0,10)}
+                          onChange={e=>{if(e.target.value){const[y,m,d]=e.target.value.split('-');const dt=new Date(+y,+m-1,+d,12);applyDateFromCart(item.photoId,dt.toISOString())}}}
+                          style={{...C.input,fontSize:12,padding:'6px 8px'}}/>
+                        <div style={{display:'flex',gap:6,marginTop:7}}>
+                          <button onClick={()=>setEditingDateFor(null)} style={{...C.ghost,flex:1,padding:'6px 4px',fontSize:10}}>Done</button>
+                          <button onClick={()=>{clearDateFromCart(item.photoId);setEditingDateFor(null)}} style={{...C.ghost,flex:1,padding:'6px 4px',fontSize:10}}>No date</button>
+                        </div>
+                      </div>
+                    )}
                     <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
                       <div style={{display:'flex',alignItems:'center',gap:10}}>
                         <button onClick={()=>updateOrderQty(item.id,-1)} style={{width:30,height:30,borderRadius:'50%',border:'1px solid rgba(43,42,40,0.2)',background:'#F7F3EE',cursor:'pointer',fontSize:16,display:'flex',alignItems:'center',justifyContent:'center'}}>-</button>
@@ -1870,6 +2076,26 @@ export default function StudioPage(){
                         + Add {nextTier.needed} more print{nextTier.needed>1?'s':''} to reach the {nextTier.minQty}+ price
                       </p>
                     )}
+                    {datelessCount>0&&(
+                      // Short on a phone. The bar shares its width with the
+                      // button, so the full sentence wrapped to four lines and
+                      // ate a third of the screen - and every card just above
+                      // already says what a missing date costs and offers the
+                      // fix, so the count is all this line owes anyone.
+                      <p style={{ fontSize: 11, color: "#F5A878", margin: "6px 0 0", lineHeight: 1.45 }}>
+                        &#9888; {datelessCount===1?"1 photo has no date":datelessCount+" photos have no date"}
+                        {!isMobile&&" - the corner will print blank. Review your order to make any final updates."}
+                        {' '}
+                        {/* The question occurs to people here, looking at the
+                            count, not two screens later. New tab so a cart
+                            they have been building is never navigated away
+                            from to read an explanation. */}
+                        <a href="/faq#no-date" target="_blank" rel="noopener noreferrer"
+                          style={{color:'#F7F3EE',textDecoration:'underline',whiteSpace:'nowrap'}}>
+                          {isMobile?'Why?':'Why does this happen?'}
+                        </a>
+                      </p>
+                    )}
                     {softCount>0&&(
                       <p style={{ fontSize: 11, color: "#E8A33D", margin: "4px 0 0", lineHeight: 1.45 }}>
                         {softCount===1?"1 photo may look soft":softCount+" photos may look soft"} at the size chosen. They will still print, but a smaller size will be sharper.
@@ -1887,7 +2113,17 @@ export default function StudioPage(){
                   </>
                 )}
               </div>
-              <button onClick={goToCheckout} disabled={uploadState.active||!finish||belowMinimum} style={{...C.accent,width:'auto',padding:'13px 24px',fontSize:13,flexShrink:0,opacity:(uploadState.active||!finish||belowMinimum)?0.5:1,cursor:(uploadState.active||!finish||belowMinimum)?'not-allowed':'pointer'}}>
+              {/* Dimmed while something is missing, but never inert: a button
+                  that names a blocker should be the way to reach it. */}
+              <button
+                onClick={()=>{
+                  if(uploadState.active) return
+                  if(!finish){ jumpTo(finishRef,()=>{setFlashFinish(true);setTimeout(()=>setFlashFinish(false),1600)}); return }
+                  if(belowMinimum){ jumpTo(photoGridRef); return }
+                  goToCheckout()
+                }}
+                disabled={uploadState.active}
+                style={{...C.accent,width:'auto',padding:'13px 24px',fontSize:13,flexShrink:0,opacity:(uploadState.active||!finish||belowMinimum)?0.5:1,cursor:uploadState.active?'not-allowed':'pointer'}}>
                 {uploadState.active?'Uploading…':!finish?'Choose finish':belowMinimum?`Add ${MIN_ORDER_QTY-totalQty} more`:'Checkout'}
               </button>
             </div>
