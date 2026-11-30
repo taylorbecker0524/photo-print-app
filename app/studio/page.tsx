@@ -922,8 +922,48 @@ export default function StudioPage(){
      previewPhoto?.size,previewPhoto?.crop?.mode,previewPhoto?.crop?.zoom,previewPhoto?.crop?.cx,previewPhoto?.crop?.cy,
      previewIndex,fontsReady])
 
-  const updatePhoto=(id:string,u:Partial<Photo>)=>{setPhotos(prev=>prev.map(p=>p.id===id?{...p,...u}:p));setAddedState(false)}
-  const updateStamp=(id:string,u:Partial<StampConfig>)=>{setPhotos(prev=>prev.map(p=>p.id===id?{...p,stamp:{...p.stamp,...u}}:p));setAddedState(false)}
+  /**
+   * Keep the cart in step with an edit made in the editor.
+   *
+   * A cart line holds its own copy of the stamp and the filter, taken when
+   * the photo was added, and that copy used to be frozen. So a customer who
+   * added a photo and then fixed its date in the panel watched the preview
+   * gain a stamp and received a print without one - and the cart went on
+   * warning that the date was missing, which was the only honest thing on
+   * the screen. Re-adding did not rescue it either: addToOrder matches on
+   * exact settings, so a changed stamp appended a SECOND line and left the
+   * wrong one in the basket to be paid for.
+   *
+   * Crops have always synced, for the same reason (see saveCrop). Size is
+   * deliberately left out: each cart line owns its size, and the panel's is
+   * only the default for the next photo added.
+   */
+  const syncOrderLines=(ids:string[], patch:{stamp?:Partial<StampConfig>; filter?:Filter})=>{
+    if(!ids.length) return
+    const want=new Set(ids)
+    setOrderItems(prev=>prev.map(i=>!want.has(i.photoId)?i:{
+      ...i,
+      ...(patch.filter!==undefined?{filter:patch.filter}:{}),
+      ...(patch.stamp?{stamp:{...i.stamp,...patch.stamp}}:{}),
+    }))
+  }
+  /**
+   * The photo is already in the cart and the cart now matches it, so the
+   * button stays "Added to order". Flipping it back to "Add to order with
+   * these settings" was an invitation to press it, and pressing it bought
+   * another print.
+   */
+  const noteEdited=(id:string)=>setAddedState(orderItems.some(i=>i.photoId===id))
+  const updatePhoto=(id:string,u:Partial<Photo>)=>{
+    setPhotos(prev=>prev.map(p=>p.id===id?{...p,...u}:p))
+    if(u.filter!==undefined) syncOrderLines([id],{filter:u.filter})
+    noteEdited(id)
+  }
+  const updateStamp=(id:string,u:Partial<StampConfig>)=>{
+    setPhotos(prev=>prev.map(p=>p.id===id?{...p,stamp:{...p.stamp,...u}}:p))
+    syncOrderLines([id],{stamp:u})
+    noteEdited(id)
+  }
   /**
    * A saved crop reaches the cart immediately, unlike a filter or a stamp,
    * which wait to be re-added. That asymmetry is deliberate: someone who opens
@@ -940,14 +980,17 @@ export default function StudioPage(){
   const applyBulkFilter=(f: Filter)=>{
     const ids=Array.from(selectedIds)
     setPhotos(prev=>prev.map(p=>ids.includes(p.id)?{...p,filter:f}:p))
+    syncOrderLines(ids,{filter:f})
   }
   const applyBulkStyle=(s: StampStyle)=>{
     const ids=Array.from(selectedIds)
     setPhotos(prev=>prev.map(p=>ids.includes(p.id)?{...p,stamp:{...p.stamp,style:s}}:p))
+    syncOrderLines(ids,{stamp:{style:s}})
   }
   const applyBulkStamp=(u: Partial<StampConfig>)=>{
     const ids=Array.from(selectedIds)
     setPhotos(prev=>prev.map(p=>ids.includes(p.id)?{...p,stamp:{...p.stamp,...u}}:p))
+    syncOrderLines(ids,{stamp:u})
     setAddedState(false)
   }
   const applyBulkSize=(size: string)=>{
@@ -964,17 +1007,17 @@ export default function StudioPage(){
     const lastIds = lastBulkSync.current.ids
     const newlyAdded = currentIds.filter(id=>!lastIds.includes(id))
     if(newlyAdded.length>0){
-      setPhotos(prev=>prev.map(p=>{
-        if(!newlyAdded.includes(p.id)) return p
-        const stampUpdates: Partial<StampConfig> = {}
-        if(bulkDateOverride){
-          const[y,m,d]=bulkDateOverride.split('-')
-          const dt=new Date(+y,+m-1,+d,12,0,0)
-          stampUpdates.capturedAtOverride = dt.toISOString()
-          stampUpdates.showDate = true
-        }
-        return Object.keys(stampUpdates).length>0 ? {...p,stamp:{...p.stamp,...stampUpdates}} : p
-      }))
+      const stampUpdates: Partial<StampConfig> = {}
+      if(bulkDateOverride){
+        const[y,m,d]=bulkDateOverride.split('-')
+        const dt=new Date(+y,+m-1,+d,12,0,0)
+        stampUpdates.capturedAtOverride = dt.toISOString()
+        stampUpdates.showDate = true
+      }
+      if(Object.keys(stampUpdates).length>0){
+        setPhotos(prev=>prev.map(p=>newlyAdded.includes(p.id)?{...p,stamp:{...p.stamp,...stampUpdates}}:p))
+        syncOrderLines(newlyAdded,{stamp:stampUpdates})
+      }
     }
     lastBulkSync.current = {ids:currentIds, dateOverride:bulkDateOverride}
   },[selectedIds, bulkDateOverride])
